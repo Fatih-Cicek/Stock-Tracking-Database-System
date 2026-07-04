@@ -1,0 +1,83 @@
+-- =========================================================================
+-- 1. TABLOLARIN OLUŞTURULMASI (DDL)
+-- =========================================================================
+
+CREATE TABLE "Categories" (
+    "id" SERIAL PRIMARY KEY,
+    "name" VARCHAR(100) NOT NULL
+);
+
+CREATE TABLE "Products" (
+    "id" SERIAL PRIMARY KEY,
+    "barcode" VARCHAR(50) UNIQUE NOT NULL,
+    "name" VARCHAR(150) NOT NULL,
+    "unit" VARCHAR(20) NOT NULL,
+    "expiration_date" DATE,
+    "category_id" INT REFERENCES "Categories"("id") ON DELETE RESTRICT
+);
+
+CREATE TABLE "Suppliers" (
+    "id" SERIAL PRIMARY KEY,
+    "company_name" VARCHAR(150) NOT NULL,
+    "contact_name" VARCHAR(100),
+    "phone" VARCHAR(20),
+    "email" VARCHAR(100)
+);
+
+CREATE TABLE "Stock_Movements" (
+    "id" SERIAL PRIMARY KEY,
+    "product_id" INT REFERENCES "Products"("id") ON DELETE RESTRICT,
+    "movement_type" VARCHAR(3) CHECK ("movement_type" IN ('IN', 'OUT')),
+    "quantity" INT NOT NULL CHECK ("quantity" > 0),
+    "movement_date" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    "supplier_id" INT REFERENCES "Suppliers"("id") ON DELETE SET NULL,
+    "customer_id" INT,
+    "employee_id" INT,
+    "driver_info" TEXT
+);
+
+-- =========================================================================
+-- 2. ANLIK STOK DURUMU SANAL TABLOSU (VIEW)
+-- =========================================================================
+
+CREATE OR REPLACE VIEW "v_Stok_Durumu" AS
+SELECT 
+    p."id" AS "product_id",
+    p."name" AS "Urun_Adi",
+    p."barcode" AS "Barkod",
+    COALESCE(SUM(CASE WHEN sm."movement_type" = 'IN' THEN sm."quantity" ELSE 0 END), 0) -
+    COALESCE(SUM(CASE WHEN sm."movement_type" = 'OUT' THEN sm."quantity" ELSE 0 END), 0) AS "Anlik_Stok"
+FROM "Products" p
+LEFT JOIN "Stock_Movements" sm ON p."id" = sm."product_id"
+GROUP BY p."id", p."name", p."barcode";
+
+-- =========================================================================
+-- 3. EKSİ STOKA DÜŞMEYİ ENGELLEYEN TETİKLEYİCİ (TRIGGER)
+-- =========================================================================
+
+CREATE OR REPLACE FUNCTION check_stock_limit()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_kalan_stok INT;
+BEGIN
+    IF NEW.movement_type = 'OUT' THEN
+        SELECT "Anlik_Stok" INTO v_kalan_stok 
+        FROM "v_Stok_Durumu" 
+        WHERE "product_id" = NEW.product_id;
+
+        IF v_kalan_stok IS NULL THEN
+            v_kalan_stok := 0;
+        END IF;
+
+        IF NEW.quantity > v_kalan_stok THEN
+            RAISE EXCEPTION 'Hata: Depoda yeterli stok yok! Kalan Stok: %, İstenen: %', v_kalan_stok, NEW.quantity;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_check_stock_before_insert
+BEFORE INSERT ON "Stock_Movements"
+FOR EACH ROW
+EXECUTE FUNCTION check_stock_limit();
